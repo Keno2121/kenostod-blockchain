@@ -124,6 +124,18 @@ const BOTS = [
     requires: [],
     load:     () => require('./src/PoRVComputeIndex'),
   },
+  {
+    id:       'fal-liquidator-paper',
+    name:     'FAL Liquidator — PAPER MONITOR (Venus, no executor)',
+    // PAPER MONITOR ONLY (Nov 28, 2026): watches Venus Core Pool for
+    // underwater loans and logs candidates. No wallet key, no capital,
+    // no executor, no transactions — read-only eth_calls via BSC RPC.
+    // Paper run Nov 28 → Dec 12, 2026. If < ~$1,000/mo repayable debt
+    // is seen, do NOT build the executor.
+    enabled:  true,
+    requires: [],
+    load:     () => require('./src/FALLiquidatorPaperMonitor'),
+  },
 ];
 
 // ── State ────────────────────────────────────────────────────────────────────
@@ -248,10 +260,12 @@ const server = http.createServer((req, res) => {
     const botList = BOTS.map(bot => {
       const s = state[bot.id];
       let stats = { totalProfit: 0, tradeCount: 0, scanCount: 0, uptimeSeconds: 0 };
+      let paper = undefined;
       if (s.instance) {
         try {
           const st = s.instance.getStatus();
           stats = normalizeStats(st);
+          if (st && st.paper) paper = st.paper; // paper monitors expose counts here
         } catch (_) {}
       }
       return {
@@ -262,6 +276,7 @@ const server = http.createServer((req, res) => {
         restarts:    s.restarts,
         lastStart:   s.lastStart,
         ...stats,
+        ...(paper ? { paper } : {}),
       };
     });
     res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
