@@ -183,16 +183,59 @@ class FALLiquidatorPaperMonitor {
         const provider = this._makeProvider(rpc);
         await this._race(provider.getBlockNumber(), 12_000);
         this.provider = provider;
+        this._rpcIndex = i;
         // Label only — the URL (which may contain a key) is never printed.
         this.rpcLabel = (process.env.BSC_RPC_PRIMARY && rpc === process.env.BSC_RPC_PRIMARY)
           ? 'primary (QuickNode)'
           : `public fallback #${i}`;
         this.log(`✅ Connected to BSC (${this.rpcLabel})`);
         return true;
-      } catch (_) { continue; }
+      } catch (e) {
+        // Log WHY this endpoint failed (label + short error, never the URL):
+        // a 401/403 on the primary usually means the QuickNode plan lapsed.
+        const label = (process.env.BSC_RPC_PRIMARY && rpc === process.env.BSC_RPC_PRIMARY)
+          ? 'primary (QuickNode)'
+          : `public fallback #${i}`;
+        this.log(`⚠️ RPC ${label} failed: ${(e.message || 'unknown').slice(0, 100)}`, 'warn');
+        continue;
+      }
     }
     this.log('❌ All BSC RPC endpoints failed', 'error');
     return false;
+  }
+
+  // Lazily built providers for the OTHER RPC endpoints, used only as a
+  // fallback for eth_getLogs (the connected RPC may forbid/rate-limit it).
+  // Labels only — URLs are never logged.
+  _altProviders() {
+    if (!this._altProvidersCache) {
+      this._altProvidersCache = BSC_RPC_ENDPOINTS
+        .map((rpc, i) => ({ rpc, i }))
+        .filter(({ i }) => i !== this._rpcIndex)
+        .map(({ rpc, i }) => ({
+          label: (process.env.BSC_RPC_PRIMARY && rpc === process.env.BSC_RPC_PRIMARY)
+            ? 'primary (QuickNode)' : `public fallback #${i}`,
+          provider: this._makeProvider(rpc),
+        }));
+    }
+    return this._altProvidersCache;
+  }
+
+  async _getLogsWithFallbacks(filter) {
+    // Try the connected provider first, then each alternate once. Short
+    // per-attempt race: a healthy RPC answers getLogs in <2s; 10s is
+    // plenty to tell working from broken without stalling the cycle.
+    const attempts = [{ label: this.rpcLabel, provider: this.provider }, ...this._altProviders()];
+    let lastErr = null;
+    for (const { label, provider } of attempts) {
+      try {
+        return await this._race(provider.getLogs(filter), 10_000);
+      } catch (e) {
+        lastErr = e;
+        if (label !== this.rpcLabel) this.log(`⚠️ getLogs also failed on ${label} (${(e.message || '').slice(0, 60)})`, 'warn');
+      }
+    }
+    throw lastErr || new Error('getLogs failed on all RPCs');
   }
 
   async init() {
@@ -236,12 +279,13 @@ class FALLiquidatorPaperMonitor {
       return false;
     }
 
-    // Bootstrap: Borrow events over the lookback window (best-effort; public
-    // RPCs rate-limit getLogs, QuickNode handles it — failures only warn).
+    // Bootstrap: Borrow events over the lookback window (best-effort, time-
+    // boxed to 60s so a failing getLogs path can never block startup;
+    // public RPCs rate-limit/forbid getLogs, QuickNode handles it).
     try {
       const latest = await this._race(this.provider.getBlockNumber(), 12_000);
       const from = Math.max(0, latest - LOOKBACK_BLOCKS);
-      const found = await this._fetchBorrowers(from, latest);
+      const found = await this._fetchBorrowers(from, latest, Date.now() + 60_000);
       this.lastScannedBlock = latest;
       this.log(`🔍 Bootstrap: ${found} borrowers from Borrow events (blocks ${from}–${latest})`);
     } catch (e) {
@@ -294,19 +338,22 @@ class FALLiquidatorPaperMonitor {
   }
 
   // ── Borrower discovery via Borrow events (chunked, failure-tolerant) ──────
-  async _fetchBorrowers(fromBlock, toBlock) {
+  // deadlineMs (optional): stop trying after this wall-clock time and return
+  // what was found — the bootstrap must never block startup indefinitely.
+  async _fetchBorrowers(fromBlock, toBlock, deadlineMs = 0) {
     if (toBlock <= fromBlock || this.markets.length === 0) return 0;
     const addresses = this.markets.map((m) => m.address);
     let added = 0;
     let chunk = LOG_CHUNK_BLOCKS;
     let start = fromBlock;
     while (start <= toBlock) {
+      if (deadlineMs && Date.now() > deadlineMs) {
+        this.log(`⚠️ Borrower bootstrap time-box reached — continuing with ${added} borrowers found so far`, 'warn');
+        break;
+      }
       const end = Math.min(toBlock, start + chunk - 1);
       try {
-        const logs = await this._race(
-          this.provider.getLogs({ address: addresses, topics: [BORROW_TOPIC], fromBlock: start, toBlock: end }),
-          20_000
-        );
+        const logs = await this._getLogsWithFallbacks({ address: addresses, topics: [BORROW_TOPIC], fromBlock: start, toBlock: end });
         for (const l of logs) {
           try {
             const borrower = ethers.getAddress('0x' + l.topics[1].slice(26));
@@ -338,6 +385,8 @@ class FALLiquidatorPaperMonitor {
   // ── One scan cycle ─────────────────────────────────────────────────────────
   async _cycle() {
     if (!this.running) return;
+    if (this._cycling) return; // never overlap cycles if one runs long
+    this._cycling = true;
     this.stats.scanCount++;
     const cycleStart = Date.now();
     try {
@@ -375,6 +424,8 @@ class FALLiquidatorPaperMonitor {
       if (this.stats.scanCount % PRICE_REFRESH_EVERY_CYCLES === 0) await this._refreshPrices();
     } catch (e) {
       this.log(`⚠️ Cycle error (monitor keeps running): ${(e.message || '').slice(0, 120)}`, 'warn');
+    } finally {
+      this._cycling = false;
     }
     this.stats.lastCycleAt = new Date().toISOString();
     this._logSummary(cycleStart);
