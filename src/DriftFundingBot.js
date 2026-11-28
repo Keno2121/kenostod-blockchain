@@ -58,6 +58,15 @@ const HEALTH_CHECK_MS   = 5 * 60 * 1000; // Re-check Drift every 5 min when down
 // φ-based position size: 1/φ = 61.8% of equity per position (Law III)
 const POSITION_RATIO    = 1 / PHI;
 
+// ── PARKED Nov 28, 2026 (fleet fix) ─────────────────────────────────────────
+// Drift Protocol was drained ~$295M in April 2026 and rebranded as Velocity.
+// This bot targets the OLD Drift program and has zero Velocity support —
+// if it ever connected it would trade on a dead venue. The bot is HARD
+// PARKED: start() returns immediately, no connection, no watch timer, no
+// trades. Re-enable ONLY if/when a Velocity-compatible rewrite lands AND
+// the founder explicitly approves it. Do NOT fund this bot.
+const DRIFT_PARKED = true;
+
 // ── Bot ──────────────────────────────────────────────────────────────────────
 
 class DriftFundingBot {
@@ -114,6 +123,13 @@ class DriftFundingBot {
   // ── Lifecycle ───────────────────────────────────────────────────────────────
 
   async start() {
+    if (DRIFT_PARKED) {
+      this.driftStatus = 'parked';
+      this._log('🅿️ Drift Funding Bot is PARKED — Drift was drained Apr 2026 and rebranded Velocity; this bot targets the old program and will not connect or trade.', 'warn');
+      // ok:true so bot-server marks it settled (not retry-looping) — the
+      // bot itself stays inert: running=false, no timers, no client.
+      return { ok: true, msg: '🅿️ PARKED — Drift dead (drained Apr 2026, now Velocity). Bot is inert and will not connect or trade.' };
+    }
     if (this.running) return { ok: false, msg: 'DriftFundingBot already running' };
 
     const privateKey = process.env.DRIFT_PRIVATE_KEY;
@@ -150,6 +166,7 @@ class DriftFundingBot {
 
   // ── Called by watch timer while Drift is down ────────────────────────────────
   async _watchForDrift() {
+    if (DRIFT_PARKED) return; // parked — never auto-connect
     this.stats.lastHealthCheck = new Date().toISOString();
     const live = await this._isDriftLive();
     if (!live) {
@@ -171,6 +188,7 @@ class DriftFundingBot {
 
   // ── Actually connect to Drift and start scanning ─────────────────────────────
   async _connect() {
+    if (DRIFT_PARKED) return { ok: false, msg: 'PARKED — Drift dead, will not connect' };
     try {
       this.client = new DriftClient({
         connection: this._connection,
@@ -506,6 +524,7 @@ class DriftFundingBot {
       maintenance: '⏳ Drift in maintenance — auto-connecting when back',
       connecting:  '🔄 Connecting to Drift...',
       live:        '🟢 Live — scanning funding rates',
+      parked:      '🅿️ PARKED — Drift dead (drained Apr 2026, now Velocity). Inert.',
     }[this.driftStatus] || this.driftStatus;
 
     return {

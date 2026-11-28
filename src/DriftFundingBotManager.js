@@ -325,6 +325,14 @@ class DriftFundingBotManager {
 
     // ── Start ─────────────────────────────────────────────────────────────────
     start() {
+        // PARKED Nov 28, 2026: Drift was drained ~$295M Apr 2026 and rebranded
+        // Velocity; this manager targets the old Drift program. The dashboard
+        // /api/drift-funding/start endpoint now refuses to start it. The body
+        // below is preserved for a future Velocity-compatible rewrite — it is
+        // unreachable while PARKED. Re-enable ONLY with that rewrite + explicit
+        // founder approval. Do NOT fund this bot.
+        this._log('🅿️ Drift Funding Bot is PARKED — Drift dead (drained Apr 2026, now Velocity). Will not start or trade.', 'warn');
+        return { ok: false, msg: '🅿️ PARKED — Drift dead (drained Apr 2026, now Velocity). Bot will not start or trade.' };
         if (this.running) return { ok: false, msg: 'Drift Funding Bot is already running' };
 
         this.running   = true;

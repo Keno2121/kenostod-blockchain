@@ -31,10 +31,10 @@ const BUSD = '0xe9e7CEA3DedcA5984780Bafc599bD69ADd087D56';
 const ETH  = '0x2170Ed0880ac9A755fd29B2688956BD959F933F8'; // WETH on BSC
 const BTCB = '0x7130d2A12B9BCbFAe4f2634d864A1Ee1Ce3Ead9c'; // BTCB on BSC
 const CAKE = '0x0E09FaBB73Bd3Ade0a17ECC321fD13a19e81cE82'; // CAKE on BSC
-const KENO = '0x48bb049afe50b050b458624dc6233acd51024ab4'; // KENO v2 — added back post-PinkSale
+const KENO = '0x95A1F51256b5CCD8F642C821780cdCbc5D0A0009'; // KENO v3 (BSC mainnet, live Nov 22, 2026) — v2 superseded, no migration
 
 // ── Multi-pair scan list — all use BNB as capital, round-trip back to BNB ──
-// NOTE: WBNB/KENO removed until KENO v2 liquidity pool is live post-PinkSale
+// NOTE: WBNB/KENO removed until the KENO v3 liquidity pool is live (seed day Dec 3, 2026) — no pool, no spreads, by design
 const ARB_PAIRS = [
   { name: 'WBNB/USDT',  token: USDT,  bnbAmount: '0.09' },
   { name: 'WBNB/BUSD',  token: BUSD,  bnbAmount: '0.09' },
@@ -80,7 +80,15 @@ const BSC_RPC_ENDPOINTS = [
   'https://rpc-bsc.48.club',
 ].filter(Boolean);
 
-const WALLET_SAFETY_FLOOR_BNB = 0.02;
+// ── Wallet safety floor — the bot auto-pauses below this balance. ───────────
+// Lowered 0.02 → 0.005 BNB on Nov 28, 2026 (fleet fix): the bot wallet holds
+// 0.0108 BNB, so the old floor paused the bot after ~4 scans and it never
+// scanned again. At 0.005 the bot scans; direct-arb execution is STILL
+// blocked by the balance check in executeArb() (needs 0.09 + 0.005 BNB), and
+// the flash path can only fire a pre-flight-verified profitable flash arb
+// (gas-only, contract reverts if not profitable). Re-raise the floor when
+// the wallet is funded.
+const WALLET_SAFETY_FLOOR_BNB = 0.005;
 
 class LiveArbBot {
   constructor() {

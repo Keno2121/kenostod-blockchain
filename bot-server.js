@@ -67,9 +67,12 @@ const BOTS = [
   },
   {
     id:       'drift-funding',
-    name:     'Drift Funding Bot (AUTO-EXECUTE)',
-    enabled:  !!process.env.DRIFT_PRIVATE_KEY,
-    requires: ['DRIFT_PRIVATE_KEY'],
+    name:     'Drift Funding Bot (PARKED — Drift dead)',
+    // PARKED Nov 28, 2026: Drift was drained ~$295M Apr 2026 and rebranded
+    // Velocity; this bot targets the old program. Disabled here AND guarded
+    // inside DriftFundingBot.start() — belt and suspenders.
+    enabled:  false,
+    requires: ['PARKED — do not enable without a Velocity rewrite + founder approval'],
     load:     () => require('./src/DriftFundingBot'),
   },
   {

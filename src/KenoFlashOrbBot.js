@@ -66,7 +66,7 @@ const WBNB = '0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c';
 const USDT = '0x55d398326f99059fF775485246999027B3197955';
 const BUSD = '0xe9e7CEA3DedcA5984780Bafc599bD69ADd087D56';
 const BTCB = '0x7130d2A12B9BCbFAe4f2634d864A1Ee1Ce3Ead9c'; // BTCB on BSC
-const KENO = '0x48bb049afe50b050b458624dc6233acd51024ab4'; // KENO v2 — pool disabled for PinkSale, burn skipped until re-listed
+const KENO = '0x95A1F51256b5CCD8F642C821780cdCbc5D0A0009'; // KENO v3 (BSC mainnet, live Nov 22, 2026) — v2 superseded, no migration; burn skipped until the v3 pool is live (seed day Dec 3, 2026)
 
 // ── Law VI: Kaprekar flash amounts (BNB) ──────────────────────────────────
 const FLASH_AMOUNTS_BNB = ['0.05', '0.1', '0.5', '1', '2'];

@@ -542,7 +542,12 @@ class CrossExchangeArbBot {
         path:     '/info',
         method:   'POST',
         headers:  { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) },
-        timeout:  10000,
+        // Timeout raised 10s → 20s (fleet fix Nov 28, 2026): the 10s cap kept
+        // tripping on the free Render tier ("Scan error: HL timeout"), which
+        // aborted the whole scan. Poll interval is 30s, so 20s still leaves
+        // headroom. If timeouts persist at 20s, the cause is infra (Render
+        // free-tier network), not code.
+        timeout:  20000,
       }, (res) => {
         let d = ''; res.on('data', c => d += c);
         res.on('end', () => {

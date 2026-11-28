@@ -51,17 +51,26 @@ const REGISTRATION_RETRY_MS = 60 * 1000; // retry registration every 60s if it f
 const HL_EXCHANGE_URL = 'https://api.hyperliquid.xyz/exchange';
 const HL_INFO_URL     = 'https://api.hyperliquid.xyz/info';
 
-// EIP-712 domain
+// ── EIP-712 user-action signing (HyperliquidSignTransaction domain) ────────
+// approveBuilderFee is a USER action (like approveAgent / withdraw), signed
+// with the HyperliquidTransaction:ApproveBuilderFee type — NOT the Agent /
+// phantom-agent scheme used for L1 order actions. The old scheme sent an
+// action missing the required hyperliquidChain + signatureChainId fields, so
+// HL rejected the body: "Failed to deserialize the JSON body into the target
+// type". Verified against HL docs (Chainstack + UnderHyper, Nov 2026); the
+// signing was test-verified locally with ethers v6 (signature recovers).
 const HL_DOMAIN = {
-  chainId:           1337,
-  name:              'Exchange',
+  chainId:           421614, // Arbitrum Nova — HyperliquidSignTransaction domain
+  name:              'HyperliquidSignTransaction',
   verifyingContract: '0x0000000000000000000000000000000000000000',
   version:           '1',
 };
 const HL_AGENT_TYPES = {
-  Agent: [
-    { name: 'source',       type: 'string' },
-    { name: 'connectionId', type: 'bytes32' },
+  'HyperliquidTransaction:ApproveBuilderFee': [
+    { name: 'hyperliquidChain', type: 'string' },
+    { name: 'maxFeeRate',       type: 'string' },
+    { name: 'builder',          type: 'address' },
+    { name: 'nonce',            type: 'uint64' },
   ],
 };
 
@@ -129,12 +138,20 @@ class HLBuilderRegistry {
     try {
       this._log(`📋 Registering ${this.address} as Hyperliquid builder (${BUILDER_FEE_BPS} BPS)...`);
 
-      // approveBuilderFee — HL requires nonce inside the action object
+      // approveBuilderFee — HL requires nonce inside the action object, plus
+      // hyperliquidChain + signatureChainId (missing these caused the
+      // "Failed to deserialize the JSON body" rejection). Builder address is
+      // lowercased: HL docs note mixed case is a common cause of bad sigs.
+      // NOTE: the builder address also needs ≥ 100 USDC of Hyperliquid perps
+      // account value or HL will not activate the rebate — funding that is a
+      // manual step (see fix log).
       const nonce  = Date.now();
       const action = {
-        type:        'approveBuilderFee',
-        builder:     this.address,
-        maxFeeRate:  `${BUILDER_FEE_BPS / 100}%`,  // "0.01%"
+        type:             'approveBuilderFee',
+        hyperliquidChain: 'Mainnet',
+        signatureChainId: '0xa4b1', // Arbitrum One (HL docs example)
+        builder:          this.address.toLowerCase(),
+        maxFeeRate:       `${BUILDER_FEE_BPS / 100}%`,  // "0.01%"
         nonce,
       };
 
@@ -270,13 +287,16 @@ class HLBuilderRegistry {
   // ── Signed payload builder ────────────────────────────────────────────────
 
   async _buildSignedPayload(action, nonce) {
-    // L1 action signing: connectionId = keccak256(nonce_uint64_be + source_byte)
-    // Source byte: 0x00 = no vault (user account), 0x01 = vault
-    const nonceBytes   = ethers.getBytes(ethers.toBeHex(nonce, 8));   // uint64 big-endian
-    const sourceBytes  = new Uint8Array([0x00]);                       // no vault
-    const connectionId = ethers.keccak256(ethers.concat([nonceBytes, sourceBytes]));
-    const phantomAgent = { source: 'a', connectionId };
-    const agentSig     = await this.wallet.signTypedData(HL_DOMAIN, HL_AGENT_TYPES, phantomAgent);
+    // User-action signing: sign the action itself under the
+    // HyperliquidSignTransaction domain (NOT the Agent/phantom scheme used
+    // for L1 order actions).
+    const message = {
+      hyperliquidChain: action.hyperliquidChain,
+      maxFeeRate:       action.maxFeeRate,
+      builder:          action.builder,
+      nonce,
+    };
+    const agentSig = await this.wallet.signTypedData(HL_DOMAIN, HL_AGENT_TYPES, message);
 
     const r = agentSig.slice(0, 66);
     const s = '0x' + agentSig.slice(66, 130);
