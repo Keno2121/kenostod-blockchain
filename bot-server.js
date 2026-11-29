@@ -136,6 +136,47 @@ const BOTS = [
     requires: [],
     load:     () => require('./src/FALLiquidatorPaperMonitor'),
   },
+  {
+    id:       'kaprekar-salvage-paper',
+    name:     'Kaprekar Salvage — PAPER SCANNER (v3 LP NFTs, no buyer)',
+    // PAPER SCANNER ONLY (Nov 29, 2026): scans marketplace listings for
+    // Uniswap v3 / PancakeSwap v3 LP position NFTs, computes true value
+    // on-chain, counts listings >=15% below value (KENO-leg) / >=20%
+    // (others). No buyer, no transactions, no capital — read-only.
+    // Paper run Nov 29 → Dec 13, 2026. < 2 deals/mo at $25+ profit =
+    // do NOT build the buyer.
+    enabled:  true,
+    requires: [],
+    load:     () => require('./src/KaprekarSalvagePaperScanner'),
+  },
+  {
+    id:       'kaprekar-factor-paper',
+    name:     'Kaprekar Factor — PAPER SCANNER (stream/lockup NFTs, no buyer)',
+    // PAPER SCANNER ONLY (Nov 29, 2026): scans marketplace listings for
+    // Sablier stream NFTs + Hedgey lockup NFTs, computes intrinsic value
+    // on-chain, counts stable/BNB/ETH streams >=15% below value.
+    // Discounts >40% are an anomaly band, never candidates. No buyer,
+    // no transactions, no capital — read-only.
+    // Paper run Nov 29 → Dec 13, 2026. < 2 deals/mo at $25+ profit =
+    // do NOT build the buyer.
+    enabled:  true,
+    requires: [],
+    load:     () => require('./src/KaprekarFactorPaperScanner'),
+  },
+  {
+    id:       'truth-disputer-paper',
+    name:     'Truth Disputer — PAPER WATCHER (Polymarket/UMA, no disputes)',
+    // PAPER WATCHER ONLY (Nov 29, 2026): watches Polymarket markets
+    // through the UMA Optimistic Oracle, reads each proposal's answer
+    // on-chain, judges correctness from public data (ESPN scores — never
+    // a guess). Counts wrong proposals that went undisputed where the bot
+    // would have been first. No disputes, no bonds, no transactions.
+    // Paper run Nov 29 → Dec 13, 2026. < 1 opportunity/mo at >2/3
+    // confidence = do NOT build the disputer.
+    enabled:  true,
+    requires: [],
+    load:     () => require('./src/TruthDisputerPaperWatcher'),
+  },
 ];
 
 // ── State ────────────────────────────────────────────────────────────────────
