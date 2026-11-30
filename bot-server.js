@@ -177,6 +177,24 @@ const BOTS = [
     requires: [],
     load:     () => require('./src/TruthDisputerPaperWatcher'),
   },
+  {
+    id:       'crank-paper',
+    name:     'Crank — PAPER SCANNER (BSC caller-fee functions, no calls)',
+    // PAPER SCANNER ONLY (Nov 30, 2026): keeps a registry of BSC
+    // contracts with public functions that pay the caller — Chainlink
+    // Automation upkeeps (keeper paid in LINK) + named harvest /
+    // distribute functions — and measures unclaimed caller-fee value.
+    // READ-ONLY eth_call probes; never calls anything, never signs,
+    // never spends gas. Verifies on-chain that each function actually
+    // pays an arbitrary caller (most named ones do NOT — they pay the
+    // position owner / gauges). Paper run Nov 30 → Dec 13, 2026.
+    // Judgment: < $50/mo winnable value = drop the Crank permanently.
+    // Verdict: NOT NOVEL (MEV bots harvest caller fees at scale).
+    // Destination (confirmed Nov 30, 2026): KENO/BNB pool (POL).
+    enabled:  true,
+    requires: [],
+    load:     () => require('./src/CrankPaperScanner'),
+  },
 ];
 
 // ── State ────────────────────────────────────────────────────────────────────
