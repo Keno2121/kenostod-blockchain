@@ -193,16 +193,44 @@ async function fetchReservoirAsks(host, contract, limit = 50) {
   return { ok: true, status: r.status, listings };
 }
 
+// OpenSea collection slug for a contract, cached per chain+contract.
+// Resolved via GET /api/v2/chain/{chain}/contract/{contract} (getContract),
+// which returns { collection: <slug> } when OpenSea indexes the contract.
+// Cached results include null (no collection) so an unindexed contract does
+// not cost an API call on every scan cycle.
+const _openseaSlugCache = new Map(); // `${chain}:${contractLower}` -> slug | null
+
+async function fetchOpenSeaSlug(chain, contract, apiKey) {
+  const key = `${chain}:${String(contract).toLowerCase()}`;
+  if (_openseaSlugCache.has(key)) return _openseaSlugCache.get(key);
+  const url = `https://api.opensea.io/api/v2/chain/${chain}/contract/${contract}`;
+  const r = await fetchJson(url, { timeoutMs: 15_000, headers: { 'X-API-KEY': apiKey } });
+  const slug = (r.ok && r.data && typeof r.data.collection === 'string' && r.data.collection) || null;
+  _openseaSlugCache.set(key, slug);
+  return slug;
+}
+
 async function fetchOpenSeaListings(chainKey, contract, apiKey, limit = 50) {
   if (!apiKey) return { ok: false, status: 0, error: 'no OPENSEA_API_KEY configured', listings: [] };
   const chain = OPENSEA_CHAIN[chainKey] || chainKey;
-  const url = `https://api.opensea.io/api/v2/orders/${chain}/seaport/listings?asset_contract_address=${contract}&limit=${limit}`;
+  // OpenSea removed the GET read on /api/v2/orders/{chain}/seaport/listings
+  // (that path is now POST-only "create a listing" — GET returns 405).
+  // The current read is GET /api/v2/listings/collection/{slug}/all, which
+  // needs a collection slug, resolved from the contract via getContract
+  // above. Response shape: { listings: [...], next } — each listing still
+  // carries Seaport protocol_data.parameters, so the parser below is
+  // unchanged.
+  const slug = await fetchOpenSeaSlug(chain, contract, apiKey);
+  if (!slug) {
+    return { ok: false, status: 0, error: 'no OpenSea collection for contract', listings: [] };
+  }
+  const url = `https://api.opensea.io/api/v2/listings/collection/${slug}/all?limit=${limit}`;
   const r = await fetchJson(url, { timeoutMs: 15_000, headers: { 'X-API-KEY': apiKey } });
-  if (!r.ok || !r.data || !Array.isArray(r.data.orders)) {
+  if (!r.ok || !r.data || !Array.isArray(r.data.listings)) {
     return { ok: false, status: r.status, error: (r.error || (r.data && r.data.errors && r.data.errors[0]) || `HTTP ${r.status}`).slice(0, 120), listings: [] };
   }
   const listings = [];
-  for (const o of r.data.orders) {
+  for (const o of r.data.listings) {
     try {
       const params = o?.protocol_data?.parameters;
       if (!params) continue;
