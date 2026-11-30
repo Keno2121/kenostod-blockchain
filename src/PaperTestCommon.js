@@ -83,6 +83,30 @@ const _priceCache = new Map(); // `${platform}:${addrLower}` -> { price, at }
 let _cgLastError = null;
 let _cgCalls = 0;
 let _cgFailures = 0;
+let _llamaFallbacks = 0; // prices filled by the DeFiLlama fallback (see below)
+
+// DeFiLlama chain prefix per CoinGecko platform id.
+const LLAMA_CHAIN = { ethereum: 'ethereum', base: 'base', 'arbitrum-one': 'arbitrum', 'binance-smart-chain': 'bsc' };
+
+// Free, keyless fallback pricer (no API key): GET
+// https://coins.llama.fi/prices/current/{chain}:{addr},{chain}:{addr},...
+// Returns Map addrLower -> USD price. Used only when CoinGecko fails for a
+// chunk — CoinGecko 429s every call from Render's shared egress IPs
+// (verified Nov 30, 2026: 92/92 calls failed), so without this fallback no
+// listing can be priced in USD even when listings flow.
+async function llamaPrices(platform, addresses) {
+  const chain = LLAMA_CHAIN[platform] || platform;
+  const keys = addresses.map((a) => `${chain}:${String(a).toLowerCase()}`);
+  const url = `https://coins.llama.fi/prices/current/${keys.join(',')}`;
+  const r = await fetchJson(url, { timeoutMs: 15_000 });
+  const out = new Map();
+  if (!r.ok || !r.data || !r.data.coins) return out;
+  for (const [k, v] of Object.entries(r.data.coins)) {
+    const addr = String(k).split(':')[1];
+    if (v && typeof v.price === 'number' && addr) out.set(addr.toLowerCase(), v.price);
+  }
+  return out;
+}
 
 async function coingeckoPrices(platform, addresses) {
   const addrs = [...new Set(addresses.map((a) => String(a).toLowerCase()))];
@@ -105,6 +129,12 @@ async function coingeckoPrices(platform, addresses) {
     if (!r.ok || !r.data) {
       _cgFailures++;
       _cgLastError = `CoinGecko ${platform} HTTP ${r.status || 'fail'}: ${(r.error || r.raw || '').slice(0, 80)}`;
+      const fell = await llamaPrices(platform, chunk);
+      for (const [addr, price] of fell) {
+        _llamaFallbacks++;
+        _priceCache.set(`${platform}:${addr}`, { price, at: now });
+        out.set(addr, price);
+      }
       continue;
     }
     for (const [addr, v] of Object.entries(r.data)) {
@@ -119,7 +149,7 @@ async function coingeckoPrices(platform, addresses) {
 }
 
 function coingeckoHealth() {
-  return { calls: _cgCalls, failures: _cgFailures, lastError: _cgLastError };
+  return { calls: _cgCalls, failures: _cgFailures, llamaFallbacks: _llamaFallbacks, lastError: _cgLastError };
 }
 
 // ── Denomination classification (Factor: stables / BNB / ETH only) ──────────
