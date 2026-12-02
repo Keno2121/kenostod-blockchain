@@ -319,6 +319,7 @@ class MevDPaperWatcher {
                 seenTx: new Set(),
                 lastFetchOk: null,
                 lastError: null,
+                nextFetchAt: 0,
               });
             }
           } catch (_) {}
@@ -379,6 +380,7 @@ class MevDPaperWatcher {
             seenTx: new Set(),
             lastFetchOk: null,
             lastError: null,
+            nextFetchAt: 0,
           };
           this.pools.set(key, pool);
           this.kenoLeg = { active: true, pairAddress: p.pairAddress, dexId, foundAt: new Date().toISOString(), reason: null };
@@ -629,6 +631,8 @@ class MevDPaperWatcher {
     if (!r.ok || !r.data || !Array.isArray(r.data.data)) {
       pool.lastFetchOk = false;
       pool.lastError = `GeckoTerminal HTTP ${r.status || 'fail'}: ${(r.error || r.raw || '').slice(0, 80)}`;
+      // 429/5xx backoff: do not hammer a failing source every cycle.
+      pool.nextFetchAt = Date.now() + 120_000;
       return { error: pool.lastError };
     }
     pool.lastFetchOk = true;
@@ -651,13 +655,29 @@ class MevDPaperWatcher {
 
       // Per-pool trade fetch (oldest-first within the new batch so the
       // price series builds chronologically).
-      for (const pool of this.pools.values()) {
+      //
+      // RATE-LIMIT-AWARE (Dec 2, 2026 — GeckoTerminal 429s every pool
+      // from Render's shared egress IP: 0/8 fetches OK for 4+ straight
+      // cycles, while the same calls work from a dedicated IP): non-KENO
+      // pools are fetched on alternating cycles (4 calls/cycle instead
+      // of 8), the destination KENO pool — once it exists — is fetched
+      // every cycle, a 429'd pool backs off 2 min, and calls are spaced
+      // 1 s apart instead of bursting. Trade snapshots refresh
+      // ~minutely and the 300-trade page covers ~10+ min, so a 2-min
+      // per-pool cadence loses no trades — it only samples less often.
+      const poolList = [...this.pools.values()];
+      for (let idx = 0; idx < poolList.length; idx++) {
+        const pool = poolList[idx];
+        if (!pool.isKeno && (idx % 2) !== (this.stats.scanCount % 2)) continue;
+        if (Date.now() < (pool.nextFetchAt || 0)) continue;
         // Capture the fetch state BEFORE the call — _fetchPoolTrades
         // sets lastFetchOk itself, so checking it after the call can
         // never see the transition.
         const wasOk = pool.lastFetchOk;
         const { trades, error } = await this._fetchPoolTrades(pool);
         this.stats.sources.geckoterminal.callsLastCycle++;
+        // Space calls out — do not burst all pools within seconds.
+        await new Promise((r) => setTimeout(r, 1000));
         if (error) {
           // Log only on transition to failure (and on recovery below) —
           // a persistently-down pool would otherwise spam every cycle.
