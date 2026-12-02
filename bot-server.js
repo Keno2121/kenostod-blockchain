@@ -195,6 +195,26 @@ const BOTS = [
     requires: [],
     load:     () => require('./src/CrankPaperScanner'),
   },
+  {
+    id:       'mev-d-paper',
+    name:     'MEV-D — PAPER WATCHER (PancakeSwap swaps, no executor)',
+    // PAPER WATCHER ONLY (Dec 2, 2026): counts per-tactic
+    // COUNTERFACTUAL profit (net of gas + slippage) for large
+    // confirmed Swap events on watched PancakeSwap pools, and flags
+    // an episode WINNABLE only when the dislocation is still >= 50%
+    // intact at the first observation >= 2 BSC blocks (~6 s) after
+    // the triggering trade. Data: DEX Screener (pool discovery +
+    // KENO/BNB detection) + GeckoTerminal recent trades — keyless,
+    // NO eth_getLogs, NO QuickNode. Guardrail ON (Dec 2): on the
+    // KENO/BNB destination pool only arbitrage/backrun counterfactuals
+    // are counted — never sandwich/frontrun. Paper run Dec 2 → Dec 16,
+    // 2026 (14 days). Decision rule: build the executor only if
+    // winnable value >= $49/mo (per-tactic readout). Below that, do
+    // NOT build MEV-D. Destination: KENO/BNB pool (POL).
+    enabled:  true,
+    requires: [],
+    load:     () => require('./src/MevDPaperWatcher'),
+  },
 ];
 
 // ── State ────────────────────────────────────────────────────────────────────
