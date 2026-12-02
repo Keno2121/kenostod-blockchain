@@ -368,9 +368,13 @@ class CrankPaperScanner {
       if (link != null) this.linkPriceUSD = link;
       if (bnb != null) this.bnbPriceUSD = bnb;
     } catch (_) { /* keep last prices; Llama fallback is inside coingeckoPrices */ }
+    // ethers 6.15 removed provider.getGasPrice() — use getFeeData().
+    // (Was the latent bug: the old call always threw, so gasPriceWei
+    // stayed null and every gas estimate was the $0.05 fallback.)
     try {
-      this.gasPriceWei = await this._race(this.provider.getGasPrice(), 10_000);
-    } catch (_) { /* keep last gas price */ }
+      const feeData = await this._race(this.provider.getFeeData(), 10_000);
+      if (feeData && feeData.gasPrice != null) this.gasPriceWei = feeData.gasPrice;
+    } catch (_) { /* keep last gas price; _gasUSD falls back to $0.05 */ }
   }
 
   _gasUSD(gasUnits) {
