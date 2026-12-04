@@ -126,6 +126,7 @@ class FALLiquidatorPaperMonitor {
       liquidityErrors:  0,
       getLogsErrors:    0,
       getLogsSkippedRanges: 0,
+      borrowerParseErrors: 0,
       candidatesSeen:   0,   // distinct liquidation episodes logged
       totalRepayableDebtUSD: 0,
       totalEstBonusUSD:      0,
@@ -356,13 +357,25 @@ class FALLiquidatorPaperMonitor {
         const logs = await this._getLogsWithFallbacks({ address: addresses, topics: [BORROW_TOPIC], fromBlock: start, toBlock: end });
         for (const l of logs) {
           try {
-            const borrower = ethers.getAddress('0x' + l.topics[1].slice(26));
+            // Venus Borrow(address borrower, uint, uint, uint) has NO indexed
+            // params (VTokenInterfaces.sol), so the borrower is the first
+            // 32-byte word of log.data — NOT topics[1], which is undefined
+            // for every Borrow log. The old topics[1] read threw here and
+            // the catch below silently skipped every borrower found.
+            let borrower;
+            if (l.topics && l.topics.length > 1 && l.topics[1]) {
+              borrower = ethers.getAddress('0x' + l.topics[1].slice(26));
+            } else if (l.data && l.data.length >= 66) {
+              borrower = ethers.getAddress('0x' + l.data.slice(26, 66));
+            } else {
+              continue;
+            }
             if (!this.borrowers.has(borrower)) {
               this.borrowers.set(borrower, { firstSeen: Date.now(), lastChecked: 0 });
               this.borrowerList.push(borrower);
               added++;
             }
-          } catch (_) {}
+          } catch (_) { this.stats.borrowerParseErrors++; }
         }
         start = end + 1;
         chunk = LOG_CHUNK_BLOCKS; // reset after success
@@ -611,6 +624,7 @@ class FALLiquidatorPaperMonitor {
         closeFactor: this.closeFactor,
         liquidationBonus: this.incentive,
         getLogsErrors: this.stats.getLogsErrors,
+        borrowerParseErrors: this.stats.borrowerParseErrors,
       },
     };
   }
