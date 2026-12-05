@@ -19,12 +19,20 @@
  *   - Golden Ratio / Nash / Euler / Ramanujan: settlement rules for the
  *     BUILD phase, not the paper test — recorded in the paper object only.
  *
- * Data sources (read-only): Reservoir asks API (no key) + OpenSea API v2
- * (needs OPENSEA_API_KEY — free key from developer.opensea.io; without it
- * the scanner records openseaApiKeyNeeded and does NOT count zeros as a
- * market signal). On-chain reads via PUBLIC RPC eth_call only — NO
- * QuickNode (BSC_RPC_PRIMARY is deliberately not used). Prices via
- * CoinGecko free API; KENO at the $1.00 TARGET (not a peg), labelled.
+ * Data sources (read-only): Reservoir asks API (optional RESERVOIR_API_KEY)
+ * + OpenSea API v2 (needs OPENSEA_API_KEY — free key from developer.opensea.io)
+ * + Rarible sell orders (optional RARIBLE_API_KEY — free key from
+ * api.rarible.org/dashboard). Dec 5, 2026 diagnosis: Reservoir returns empty
+ * replies from cloud egress (IP-level block, key won't fix it from Render);
+ * OpenSea's getContract returns slugs for the BSC/Base position NFTs that its
+ * own listings endpoint and website both 404 ("not found or inactive") — the
+ * collections are inactive on OpenSea under those slugs, while Arbitrum works;
+ * Rarible is reachable from cloud egress and indexes these contracts, so it
+ * is the path to a live BSC/Base source once a free key is set. Without a
+ * Rarible key the BSC/Base zeros remain a pipeline gap, NOT a market signal.
+ * On-chain reads via PUBLIC RPC eth_call only — NO QuickNode (BSC_RPC_PRIMARY
+ * is deliberately not used). Prices via CoinGecko free API; KENO at the $1.00
+ * TARGET (not a peg), labelled.
  *
  * Paper run: Nov 29 -> Dec 13, 2026 (2 weeks).
  * DECISION RULE: fewer than 2 deals/month at $25+ profit = do NOT build
@@ -63,6 +71,7 @@ const CHAINS = [
     ],
     coingecko: 'binance-smart-chain',
     reservoirHost: 'https://api-bsc.reservoir.tools',
+    raribleChain: 'BSC',
   },
   {
     key: 'base', name: 'Base', chainId: 8453,
@@ -76,6 +85,7 @@ const CHAINS = [
     ],
     coingecko: 'base',
     reservoirHost: 'https://api-base.reservoir.tools',
+    raribleChain: 'BASE',
   },
   {
     key: 'arbitrum', name: 'Arbitrum', chainId: 42161,
@@ -89,6 +99,7 @@ const CHAINS = [
     ],
     coingecko: 'arbitrum-one',
     reservoirHost: 'https://api-arbitrum.reservoir.tools',
+    raribleChain: 'ARBITRUM',
   },
 ];
 
@@ -192,6 +203,8 @@ class KaprekarSalvagePaperScanner {
     this.seenListings = new Map(); // `${chain}:${contract}:${tokenId}` -> { priceUSD, trueUSD, candidate, at }
     this.runStartedAt = Date.now();
     this.openseaKey = process.env.OPENSEA_API_KEY || null;
+    this.reservoirKey = process.env.RESERVOIR_API_KEY || null; // optional; Reservoir also unreachable from cloud egress (see PaperTestCommon)
+    this.raribleKey = process.env.RARIBLE_API_KEY || null; // optional free key — Rarible is the reachable third source (see PaperTestCommon)
     this.stats = {
       scanCount: 0,
       listingsSeen: 0,
@@ -363,12 +376,16 @@ class KaprekarSalvagePaperScanner {
           chainKey: chain.key,
           contract: chain.npm,
           reservoirHost: chain.reservoirHost,
+          reservoirKey: this.reservoirKey,
           openseaKey: this.openseaKey,
+          raribleChain: chain.raribleChain,
+          raribleKey: this.raribleKey,
           limit: 50,
         });
         this.stats.sources[chain.key] = sources;
-        if (!sources.reservoir.ok) this.stats.marketplaceErrors++;
+        if (this.reservoirKey && !sources.reservoir.ok) this.stats.marketplaceErrors++;
         if (this.openseaKey && !sources.opensea.ok) this.stats.marketplaceErrors++;
+        if (this.raribleKey && !sources.rarible.ok) this.stats.marketplaceErrors++;
         for (const l of listings) {
           l.chain = chain.key;
           allListings.push(l);

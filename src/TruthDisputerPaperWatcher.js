@@ -52,6 +52,27 @@ const SCAN_INTERVAL_MS = Number(process.env.DISPUTER_PAPER_SCAN_MS || 300_000); 
 const MAX_ONCHAIN_READS_PER_CYCLE = Number(process.env.DISPUTER_PAPER_MAX_READS || 10);
 const JUDGE_CONFIDENCE = 0.95; // ESPN final score — above the 2/3 break-even
 const GAMMA_LOOKBACK_DAYS = 3;
+// Dec 5, 2026 diagnosis (verified live from the VM): Gamma's markets
+// endpoint ignores `tag`/`tags` params, returns at most 100 rows (limit caps
+// at 100 — paginate with offset), and the list response carries NO `category`
+// field (only the single-market fetch has one) and EMPTY `tags` arrays, so
+// there is no server-side sports filter. The unfiltered fetch is ~73%
+// neg-risk politics markets — unjudgeable by design — so the 100-market
+// budget was spent on markets the ESPN judge can never judge (100 tracked, 71
+// resolved undisputed, 0 judged). Fix: paginate (GAMMA_PAGES x 100) and keep
+// only judgeable-candidate markets in the tracked set — non-neg-risk AND
+// (a question matching the same beat-pattern the ESPN judge requires,
+// "Will X beat/defeat/win against Y?", OR a parent event whose ticker starts
+// with a sports-league code, which catches game markets in other question
+// formats). Honest caveat from the same live probes: beat-pattern questions
+// are ~absent from the recent closed flow (0 in ~1,400 sampled markets
+// across offsets) and the sports-ticker hits were mostly award futures — so
+// the tracked set may stay SMALL. That is the measurement, not a bug: the
+// counters below report the composition plainly (marketsTracked vs
+// skippedNegRisk vs skippedNonSports).
+const GAMMA_PAGES = Number(process.env.DISPUTER_PAPER_GAMMA_PAGES || 5); // 5 x 100 markets per cycle
+const BEAT_PATTERN = /will (.+?) (beat|defeat|win against|win vs|outscore) (.+?)(?:\?|$)/i;
+const SPORTS_TICKER = /^(nfl|nba|mlb|nhl|cfb|ncaaf|ncaab|soccer|epl|laliga|serie-a|bundesliga|ligue-1|ucl|uel|tennis|golf|mma|ufc|f1|nascar|mls|wnba|ncaaw)-/i;
 
 // UmaCtfAdapter versions on Polygon — the oracle is fingerprinted per market
 // (Nov 29, 2026, verified live): conditionId must equal
@@ -109,6 +130,7 @@ class TruthDisputerPaperWatcher {
     this.running = false;
     this.polygonProvider = null;
     this.markets = new Map(); // gamma id -> record
+    this._skippedSeen = new Set(); // `nr:<id>` / `ns:<id>` — dedup for skip counters
     this.proposerStats = new Map(); // proposer address -> { proposed, judgedWrong, judgedRight }
     this.priceDigitCounts = new Array(10).fill(0);
     this.espnCache = new Map(); // `${sport}/${league}/${date}` -> { games, at }
@@ -129,6 +151,7 @@ class TruthDisputerPaperWatcher {
       onchainReads: 0,
       onchainFailures: 0,
       skippedNegRisk: 0, // neg-risk markets: unjudgeable by design, no read attempted
+      skippedNonSports: 0, // fetched markets failing the judgeable (beat-pattern) filter — never tracked
       gammaErrors: 0,
       espnErrors: 0,
       rpcErrors: 0,
@@ -371,16 +394,36 @@ class TruthDisputerPaperWatcher {
     const cycleStart = Date.now();
     try {
       const since = new Date(Date.now() - GAMMA_LOOKBACK_DAYS * 86_400_000).toISOString().slice(0, 10);
-      const url = `https://gamma-api.polymarket.com/markets?closed=true&end_date_min=${since}&limit=100`;
-      const r = await C.fetchJson(url, { timeoutMs: 20_000 });
-      if (!r.ok || !Array.isArray(r.data)) {
-        this.stats.gammaErrors++;
-        this.log(`⚠️ Gamma fetch failed (HTTP ${r.status}): ${(r.error || '').slice(0, 80)}`, 'warn');
-        return;
+      // Paginate: Gamma caps limit at 100, so pull GAMMA_PAGES x 100 rows.
+      const allMarkets = [];
+      for (let page = 0; page < GAMMA_PAGES; page++) {
+        const url = `https://gamma-api.polymarket.com/markets?closed=true&end_date_min=${since}&limit=100&offset=${page * 100}`;
+        const r = await C.fetchJson(url, { timeoutMs: 20_000 });
+        if (!r.ok || !Array.isArray(r.data)) {
+          this.stats.gammaErrors++;
+          this.log(`⚠️ Gamma fetch failed (HTTP ${r.status}): ${(r.error || '').slice(0, 80)}`, 'warn');
+          break;
+        }
+        allMarkets.push(...r.data);
+        if (r.data.length < 100) break; // last page
       }
       let readsThisCycle = 0;
-      for (const m of r.data) {
-        const id = String(m.id);
+      for (const m of allMarkets) {
+        // Judgeable filter: neg-risk markets are unjudgeable by design, and
+        // the ESPN judge only handles beat-pattern game questions — anything
+        // else can never be judged, so it never enters the tracked set.
+        // Skip counters count UNIQUE markets (deduped via _skippedSeen).
+        const mid = String(m.id);
+        if (m.negRisk) {
+          if (!this._skippedSeen.has(`nr:${mid}`)) { this._skippedSeen.add(`nr:${mid}`); this.stats.skippedNegRisk++; }
+          continue;
+        }
+        const evTick = (m.events && m.events[0] && (m.events[0].ticker || m.events[0].slug)) || '';
+        if (!BEAT_PATTERN.test(m.question || '') && !SPORTS_TICKER.test(evTick)) {
+          if (!this._skippedSeen.has(`ns:${mid}`)) { this._skippedSeen.add(`ns:${mid}`); this.stats.skippedNonSports++; }
+          continue;
+        }
+        const id = mid;
         let rec = this.markets.get(id);
         if (!rec) {
           rec = {
@@ -580,6 +623,7 @@ class TruthDisputerPaperWatcher {
         onchainReads: this.stats.onchainReads,
         onchainFailures: this.stats.onchainFailures,
         skippedNegRisk: this.stats.skippedNegRisk,
+        skippedNonSports: this.stats.skippedNonSports,
       },
     };
   }

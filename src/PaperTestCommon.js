@@ -198,9 +198,16 @@ const KNOWN_MAJORS = {
 // silently treated as "no listings".
 const OPENSEA_CHAIN = { ethereum: 'ethereum', base: 'base', arbitrum: 'arbitrum', bsc: 'bsc' };
 
-async function fetchReservoirAsks(host, contract, limit = 50) {
+// Reservoir (Dec 5, 2026 diagnosis): every Reservoir host (api-bsc / api-base /
+// api-arbitrum / api.reservoir.tools) returns an EMPTY reply (HTTP 000, curl 52)
+// from cloud egress — the TCP connection itself is reset, with or without a
+// browser User-Agent — so it is an egress/IP-level block, not an auth failure.
+// A key alone will not restore it from Render's shared egress, but Reservoir's
+// API does require an x-api-key now, so the key is sent when configured.
+async function fetchReservoirAsks(host, contract, limit = 50, apiKey = null) {
   const url = `${host}/orders/asks/v5?contracts=${contract}&limit=${limit}&sortBy=createdAt&sortDirection=desc`;
-  const r = await fetchJson(url, { timeoutMs: 15_000 });
+  const headers = apiKey ? { 'x-api-key': apiKey } : {};
+  const r = await fetchJson(url, { timeoutMs: 15_000, headers });
   if (!r.ok || !r.data || !Array.isArray(r.data.orders)) {
     return { ok: false, status: r.status, error: (r.error || r.raw || `HTTP ${r.status}`).slice(0, 100), listings: [] };
   }
@@ -223,12 +230,77 @@ async function fetchReservoirAsks(host, contract, limit = 50) {
   return { ok: true, status: r.status, listings };
 }
 
+// Rarible sell orders by collection (added Dec 5, 2026). Verified from the VM:
+// api.rarible.org is REACHABLE from cloud egress (HTTP 403 without a key —
+// auth-gated, not connection-blocked, unlike Reservoir) and it indexes these
+// exact position-NFT contracts. Free API key at https://api.rarible.org/dashboard
+// (RARIBLE_API_KEY env). Response shape (Rarible Order): orders[].make is the
+// NFT (assetType { assetClass ERC721, contract, tokenId }, value "1"), take is
+// the payment (assetType { assetClass ERC20 + contract | ETH }, value in
+// smallest units). Listings are emitted in the same { priceRaw, paymentToken }
+// shape as OpenSea's, so the caller converts them the same way.
+// Defensive: if orders come back but none parse, report ok:false — never fake
+// a "no listings" zero out of a parse failure.
+async function fetchRaribleOrders(chainPrefix, contract, apiKey, limit = 50) {
+  if (!apiKey) return { ok: false, status: 0, error: 'no RARIBLE_API_KEY configured', listings: [] };
+  const url = `https://api.rarible.org/v0.1/orders/sell/byCollection?collection=${chainPrefix}:${contract}&size=${limit}`;
+  const r = await fetchJson(url, { timeoutMs: 15_000, headers: { 'X-API-KEY': apiKey } });
+  if (!r.ok || !r.data || !Array.isArray(r.data.orders)) {
+    return { ok: false, status: r.status, error: (r.error || (r.data && r.data.message) || `HTTP ${r.status}`).slice(0, 120), listings: [] };
+  }
+  const listings = [];
+  let parseFailed = 0;
+  for (const o of r.data.orders) {
+    try {
+      const make = o?.make || {};
+      const take = o?.take || {};
+      const tokenId = make?.assetType?.tokenId;
+      const rawAmount = take?.value;
+      if (tokenId == null || rawAmount == null) { parseFailed++; continue; }
+      const takeClass = take?.assetType?.assetClass || '';
+      const payToken = (takeClass === 'ETH' || !take?.assetType?.contract)
+        ? '0x0000000000000000000000000000000000000000'
+        : String(take.assetType.contract).toLowerCase();
+      listings.push({
+        contract: contract.toLowerCase(),
+        tokenId: String(BigInt(tokenId)),
+        priceRaw: String(BigInt(rawAmount)),
+        paymentToken: payToken,
+        paymentSymbol: null,
+        source: 'rarible',
+        url: o?.id ? `https://rarible.com/` : null,
+      });
+    } catch (_) { parseFailed++; }
+  }
+  if (r.data.orders.length > 0 && listings.length === 0) {
+    return { ok: false, status: r.status, error: `parse failed: 0 of ${r.data.orders.length} orders parsed (${parseFailed} bad)`, listings: [] };
+  }
+  return { ok: true, status: r.status, listings };
+}
+
 // OpenSea collection slug for a contract, cached per chain+contract.
 // Resolved via GET /api/v2/chain/{chain}/contract/{contract} (getContract),
 // which returns { collection: <slug> } when OpenSea indexes the contract.
 // Cached results include null (no collection) so an unindexed contract does
 // not cost an API call on every scan cycle.
+//
+// Dec 5, 2026 diagnosis: getContract RETURNS a slug for the BSC PancakeSwap
+// and Base Uniswap position NFTs, but OpenSea's own listings endpoint AND the
+// website both 404 that slug ("not found or inactive") — the collections are
+// inactive on OpenSea under the slug its API returns, while the Arbitrum slug
+// works. No correct slug could be verified from outside OpenSea's keyed API,
+// so none is guessed here. OPENSEA_COLLECTION_SLUGS (JSON, e.g.
+// {"bsc":"<slug>","base":"<slug>"}) lets a verified slug be injected from the
+// Render env without a code change.
 const _openseaSlugCache = new Map(); // `${chain}:${contractLower}` -> slug | null
+
+function openseaSlugOverride(chainKey) {
+  try {
+    const m = JSON.parse(process.env.OPENSEA_COLLECTION_SLUGS || '{}');
+    const s = m && typeof m[chainKey] === 'string' ? m[chainKey].trim() : '';
+    return s || null;
+  } catch (_) { return null; }
+}
 
 async function fetchOpenSeaSlug(chain, contract, apiKey) {
   const key = `${chain}:${String(contract).toLowerCase()}`;
@@ -250,7 +322,7 @@ async function fetchOpenSeaListings(chainKey, contract, apiKey, limit = 50) {
   // above. Response shape: { listings: [...], next } — each listing still
   // carries Seaport protocol_data.parameters, so the parser below is
   // unchanged.
-  const slug = await fetchOpenSeaSlug(chain, contract, apiKey);
+  const slug = openseaSlugOverride(chainKey) || (await fetchOpenSeaSlug(chain, contract, apiKey));
   if (!slug) {
     return { ok: false, status: 0, error: 'no OpenSea collection for contract', listings: [] };
   }
@@ -286,12 +358,13 @@ async function fetchOpenSeaListings(chainKey, contract, apiKey, limit = 50) {
   return { ok: true, status: r.status, listings };
 }
 
-// One call per contract: Reservoir first, OpenSea second (if a key exists).
-// Returns { listings, sources: { reservoir: {...}, opensea: {...} } }.
-async function fetchListingsForContract({ chainKey, contract, reservoirHost, openseaKey, limit = 50 }) {
+// One call per contract: Reservoir first, OpenSea second (if a key exists),
+// Rarible third (if a key exists). Returns
+// { listings, sources: { reservoir: {...}, opensea: {...}, rarible: {...} } }.
+async function fetchListingsForContract({ chainKey, contract, reservoirHost, reservoirKey = null, openseaKey, raribleChain = null, raribleKey = null, limit = 50 }) {
   const sources = {};
   let listings = [];
-  const res = await fetchReservoirAsks(reservoirHost, contract, limit);
+  const res = await fetchReservoirAsks(reservoirHost, contract, limit, reservoirKey);
   sources.reservoir = { ok: res.ok, status: res.status, error: res.error || null, count: res.listings.length };
   if (res.ok) listings = listings.concat(res.listings.map((l) => ({ ...l, chain: chainKey })));
   if (openseaKey) {
@@ -304,6 +377,15 @@ async function fetchListingsForContract({ chainKey, contract, reservoirHost, ope
     }
   } else {
     sources.opensea = { ok: false, status: 0, error: 'no OPENSEA_API_KEY configured', count: 0 };
+  }
+  if (raribleChain && raribleKey) {
+    const rb = await fetchRaribleOrders(raribleChain, contract, raribleKey, limit);
+    sources.rarible = { ok: rb.ok, status: rb.status, error: rb.error || null, count: rb.listings.length };
+    if (rb.ok) {
+      listings = listings.concat(rb.listings.map((l) => ({ ...l, chain: chainKey, needsPriceConversion: true })));
+    }
+  } else {
+    sources.rarible = { ok: false, status: 0, error: raribleChain ? 'no RARIBLE_API_KEY configured' : 'no Rarible chain configured', count: 0 };
   }
   return { listings, sources };
 }
@@ -321,6 +403,7 @@ module.exports = {
   KNOWN_STABLES,
   KNOWN_MAJORS,
   fetchReservoirAsks,
+  fetchRaribleOrders,
   fetchOpenSeaListings,
   fetchListingsForContract,
 };
