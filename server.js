@@ -13341,8 +13341,8 @@ app.post('/api/admin/usd-withdrawal/process', async (req, res) => {
 app.get('/api/keno/market', async (req, res) => {
     try {
         const https = require('https');
-        const PAIR  = '0x72368adf1487eeebcb095f16cf8cbf91f2b44880';
-        const KENO  = '0x65791E0B5Cbac5F40c76cDe31bf4F074D982FD0E';
+        const PAIR  = '0xc2008721e50aca01d7486b92037439b01f54b8de';
+        const KENO  = '0x95A1F51256b5CCD8F642C821780cdCbc5D0A0009';
 
         function bscCall(to, data) {
             return new Promise((resolve, reject) => {
@@ -13402,7 +13402,7 @@ app.get('/api/keno/market', async (req, res) => {
             bnbPrice,
             links: {
                 swap: `https://pancakeswap.finance/swap?outputCurrency=${KENO}&chain=bsc`,
-                addLiquidity: `https://pancakeswap.finance/add/BNB/${KENO}?chain=bsc`,
+                addLiquidity: `https://pancake.xyz/v2/add/BNB/${KENO}?chain=bsc`,
                 pair: `https://bscscan.com/address/${PAIR}`,
                 chart: `https://dexscreener.com/bsc/${PAIR}`,
                 token: `https://bscscan.com/token/${KENO}`
@@ -13419,8 +13419,8 @@ app.get('/api/pool/keno-bnb', async (req, res) => {
     try {
         const { ethers } = require('ethers');
         const provider = new ethers.JsonRpcProvider('https://bsc-dataseed1.binance.org/');
-        const PAIR  = '0x72368adf1487eeebCb095F16CF8cbf91f2B44880';
-        const KENO  = '0x65791E0B5Cbac5F40c76cDe31bf4F074D982FD0E';
+        const PAIR  = '0xc2008721e50aca01d7486b92037439b01f54b8de';
+        const KENO  = '0x95A1F51256b5CCD8F642C821780cdCbc5D0A0009';
         const WBNB  = '0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c';
         const PANCAKE_ROUTER = '0x10ED43C718714eb63d5aA57B78B54704E256024E';
 
