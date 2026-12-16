@@ -13993,12 +13993,12 @@ app.listen(PORT, '0.0.0.0', () => {
     // ══════════════════════════════════════════════════════════════
     (function startWalletWatchdog() {
         const { ethers: _ew } = require('ethers');
-        const BOT_ADDR   = (() => {
-            try {
-                const k = process.env.BOT_WALLET_PRIVATE_KEY;
-                return k ? new _ew.Wallet('0x' + k).address : '0xC20b9a51BdedBd21CBE28E68c1089438D21c8cf2';
-            } catch { return '0xC20b9a51BdedBd21CBE28E68c1089438D21c8cf2'; }
-        })();
+        const BURNED_ADDR = '0xC20b9a51BdedBd21CBE28E68c1089438D21c8cf2';
+        // Monitor a public address from env only — never derive from a private
+        // key, never fall back to the burned wallet (Dec 16, 2026 fix).
+        const BOT_ADDR = (process.env.BOT_WALLET_ADDRESS || '').trim();
+        const addrValid = /^0x[0-9a-fA-F]{40}$/.test(BOT_ADDR);
+        const addrBurned = addrValid && BOT_ADDR.toLowerCase() === BURNED_ADDR.toLowerCase();
         const WARN_FLOOR  = 0.08;   // BNB — send alert but keep running
         const HALT_FLOOR  = 0.04;   // BNB — emergency pause all spending bots
         const BSC_RPC     = process.env.BSC_RPC_PRIMARY || 'https://bsc-rpc.publicnode.com';
@@ -14023,6 +14023,19 @@ app.listen(PORT, '0.0.0.0', () => {
 
         async function checkWallet() {
             try {
+                if (!addrValid || addrBurned) {
+                    // No safe wallet configured: keep pause ON, alert at most daily.
+                    global._botEmergencyPause = true;
+                    const now = Date.now();
+                    if (now - lastHaltAt > 24 * 60 * 60 * 1000) {
+                        lastHaltAt = now;
+                        tgAlert(`🛑 <b>Bot wallet not configured — bots PAUSED</b>\n\n` +
+                            `The old bot wallet <code>${BURNED_ADDR}</code> is burned — do NOT top it up.\n` +
+                            `Set BOT_WALLET_ADDRESS to a fresh wallet and rotate keys to resume.`);
+                        console.error('[WalletWatchdog] BOT_WALLET_ADDRESS unset/burned — emergency pause held');
+                    }
+                    return;
+                }
                 const provider = new _ew.JsonRpcProvider(BSC_RPC);
                 const bal      = await provider.getBalance(BOT_ADDR);
                 const bnb      = parseFloat(_ew.formatEther(bal));
@@ -14240,7 +14253,17 @@ app.listen(PORT, '0.0.0.0', () => {
     // watcher clears itself so it never double-starts.
     (function startBnbWatcher() {
         const { ethers: _e } = require('ethers');
-        const BOT_WALLET  = '0xC20b9a51BdedBd21CBE28E68c1089438D21c8cf2';
+        const BURNED_ADDR = '0xC20b9a51BdedBd21CBE28E68c1089438D21c8cf2';
+        const BOT_WALLET  = (process.env.BOT_WALLET_ADDRESS || '').trim();
+        // Disabled by default (Dec 16, 2026): never auto-start a spending bot
+        // from a balance landing in the burned wallet. Requires an explicit
+        // fresh BOT_WALLET_ADDRESS plus BOT_AUTOSTART_ENABLED=true.
+        if (process.env.BOT_AUTOSTART_ENABLED !== 'true' ||
+            !/^0x[0-9a-fA-F]{40}$/.test(BOT_WALLET) ||
+            BOT_WALLET.toLowerCase() === BURNED_ADDR.toLowerCase()) {
+            console.log('⚡ BNB auto-start watcher disabled (no fresh BOT_WALLET_ADDRESS / BOT_AUTOSTART_ENABLED)');
+            return;
+        }
         const MIN_BNB     = _e.parseEther('0.01');
         const BSC_RPC     = 'https://bsc-rpc.publicnode.com';
         const POLL_MS     = 60_000;
