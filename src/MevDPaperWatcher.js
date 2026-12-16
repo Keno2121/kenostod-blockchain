@@ -130,6 +130,18 @@ const FEE_PER_LEG = 0.0035; // 0.25% PCS fee + 0.10% slippage allowance
 const CAPTURE = { sandwich: 0.70, frontrun: 0.50, backrun: 0.50, arbitrage: 0.50 };
 const GAS_UNITS = { sandwich: 500_000, frontrun: 250_000, backrun: 300_000, arbitrage: 400_000 };
 const GAS_FALLBACK_USD_PER_TX = 0.05;
+// Episode-time capture check (Dec 16, 2026): read-only quoteBest() on the
+// deployed FlashArbLoan2 when an episode opens on an in-scope pair, so hit
+// rate is measured at dislocation time instead of cold spot-checks.
+const FAL2_ADDRESS = '0x24428f4c0A1FCEd87e84241F103f4aa4FFaD51Be';
+const FAL2_QUOTE_ABI = ['function quoteBest(uint256 testAmountBNB) view returns (bool profitable, address sellRouter, address buyRouter, address repayPair, uint256 grossProfitBNB, uint256 repayAmountWBNB)'];
+const FAL2_SCOPE_TOKENS = new Set([
+  '0x55d398326f99059ff775485246999027b3197955', // USDT
+  '0xe9e7cea3dedca5984780bafc599bd69add087d56', // BUSD
+  '0x2170ed0880ac9a755fd29b2688956bd959f933f8', // WETH
+  '0x7130d2a12b3bcbfae4f2634d864a1ee1ce3ead9c', // BTCB
+]);
+const QUOTE_CHECK_MIN_INTERVAL_MS = 30_000; // rate limit: max 1 quote / 30 s
 
 const KENO_V3_LOWER = C.KENO_V3.toLowerCase();
 const WBNB = '0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c';
@@ -210,6 +222,11 @@ class MevDPaperWatcher {
         arbitrage: { episodes: 0, winnableValueUSD: 0 },
       },
       cascade: { pool: 0, stakers: 0, reserve: 0, treasury: 0 },
+      // Per-pair counters (Dec 16, 2026): episodes opened/winnable and
+      // headline (Tier-1 best) winnable $ per pool pair.
+      perPair: {},
+      // Episode-time quoteBest hit rate (Dec 16, 2026).
+      quoteCheck: { checks: 0, profitable: 0, sumGrossBNB: 0, sumGrossUSD: 0, errors: 0, skippedRateLimit: 0, lastCheckAt: null, lastResult: null },
       kenoLeg: { tradesSeen: 0, largeTrades: 0, episodes: 0, winnable: 0, winnableValueUSD: 0 },
       benford: { n: 0, chiSq: null, flaggedDigits: [] },
       lastCycleAt: null,
@@ -221,6 +238,7 @@ class MevDPaperWatcher {
     };
     this.logs = [];
     this._timer = null;
+    this._lastQuoteCheckAt = 0;
     this._cycling = false;
   }
 
@@ -492,6 +510,46 @@ class MevDPaperWatcher {
     return nets;
   }
 
+  _perPair(pool) {
+    const key = `${pool.baseSymbol}/${pool.quoteSymbol}`;
+    if (!this.stats.perPair[key]) {
+      this.stats.perPair[key] = { pairAddress: pool.pairAddress, otherToken: pool.otherToken, inFalScope: FAL2_SCOPE_TOKENS.has(pool.otherToken), episodesOpened: 0, episodesWinnable: 0, winnableValueUSD: 0 };
+    }
+    return this.stats.perPair[key];
+  }
+
+  // Read-only episode-time capture check. Fire-and-forget: never blocks or
+  // crashes the watcher; failures are counted, not thrown.
+  async _episodeQuoteCheck(pool, ep) {
+    try {
+      if (!FAL2_SCOPE_TOKENS.has(pool.otherToken)) return;
+      const now = Date.now();
+      if (now - this._lastQuoteCheckAt < QUOTE_CHECK_MIN_INTERVAL_MS) {
+        this.stats.quoteCheck.skippedRateLimit++;
+        return;
+      }
+      this._lastQuoteCheckAt = now;
+      if (!this.provider || this.bnbPriceUSD == null) return;
+      const testBNB = POSITION_USD / this.bnbPriceUSD; // Tier-1 $50 equivalent
+      const fal2 = new ethers.Contract(FAL2_ADDRESS, FAL2_QUOTE_ABI, this.provider);
+      const res = await this._race(fal2.quoteBest(ethers.parseEther(testBNB.toFixed(8))), 12_000);
+      const profitable = !!res[0];
+      const grossBNB = Number(ethers.formatEther(res[4]));
+      const qc = this.stats.quoteCheck;
+      qc.checks++;
+      if (profitable) qc.profitable++;
+      qc.sumGrossBNB = Number((qc.sumGrossBNB + grossBNB).toFixed(8));
+      qc.sumGrossUSD = Number((qc.sumGrossUSD + grossBNB * this.bnbPriceUSD).toFixed(4));
+      qc.lastCheckAt = new Date().toISOString();
+      qc.lastResult = { episode: ep.id, pool: ep.pool, profitable, grossBNB, grossUSD: Number((grossBNB * this.bnbPriceUSD).toFixed(4)), testAmountUSD: POSITION_USD };
+      ep.quoteCheck = qc.lastResult;
+      this.log(`🎯 Quote check @ episode ${ep.id} (${ep.pool}, $50 size): profitable=${profitable} gross=${grossBNB.toFixed(6)} BNB ($${(grossBNB * this.bnbPriceUSD).toFixed(2)}) | hit rate ${qc.profitable}/${qc.checks}`);
+    } catch (e) {
+      this.stats.quoteCheck.errors++;
+      this.log(`⚠️ Episode quote check failed (counted, watcher unaffected): ${(e.message || '').slice(0, 100)}`, 'warn');
+    }
+  }
+
   _openEpisode(pool, trade, pricePrev, pricePost) {
     const now = Date.now();
     const sizeUSD = Number(trade.volume_in_usd);
@@ -525,6 +583,8 @@ class MevDPaperWatcher {
     };
     this.episodes.set(id, ep);
     this.stats.episodesOpened++;
+    this._perPair(pool).episodesOpened++;
+    this._episodeQuoteCheck(pool, ep).catch(() => {});
     if (pool.isKeno) this.stats.kenoLeg.episodes++;
     if (this.episodes.size > 500) {
       // Totals live in counters, not in stored episodes — dropping old
@@ -582,6 +642,12 @@ class MevDPaperWatcher {
         }
       }
       this.stats.episodesWinnable++;
+      const ppPool = this.pools.get(ep.pair.toLowerCase());
+      if (ppPool) {
+        const pp = this._perPair(ppPool);
+        pp.episodesWinnable++;
+        pp.winnableValueUSD = Number((pp.winnableValueUSD + ep.tier1BestNet).toFixed(4));
+      }
       this.stats.winnableValueUSD = Number((this.stats.winnableValueUSD + ep.tier1BestNet).toFixed(4));
       this.stats.winnableValueAllTacticsUSD = Number((this.stats.winnableValueAllTacticsUSD + ep.bestNet).toFixed(4));
       const c = {
@@ -859,6 +925,12 @@ class MevDPaperWatcher {
           frontrun: { episodes: this.stats.perTactic.frontrun.episodes, winnableValueUSD: Number(this.stats.perTactic.frontrun.winnableValueUSD.toFixed(2)), tierGated: 'Tier 3+ — counted as counterfactual only; the paper tier stays 1x ($50)' },
           backrun: { episodes: this.stats.perTactic.backrun.episodes, winnableValueUSD: Number(this.stats.perTactic.backrun.winnableValueUSD.toFixed(2)), tierGated: null },
           arbitrage: { episodes: this.stats.perTactic.arbitrage.episodes, winnableValueUSD: Number(this.stats.perTactic.arbitrage.winnableValueUSD.toFixed(2)), tierGated: null },
+        },
+        perPair: this.stats.perPair,
+        quoteCheck: {
+          ...this.stats.quoteCheck,
+          hitRate: this.stats.quoteCheck.checks > 0 ? Number((this.stats.quoteCheck.profitable / this.stats.quoteCheck.checks).toFixed(4)) : null,
+          basis: 'read-only FlashArbLoan2 quoteBest() at Tier-1 $50-equivalent size, fired when an episode opens on an in-scope pair (WBNB vs USDT/BUSD/WETH/BTCB), max 1 per 30 s; paper hit rate, not earnings',
         },
         cascade: {
           pool: Number(this.stats.cascade.pool.toFixed(2)),
