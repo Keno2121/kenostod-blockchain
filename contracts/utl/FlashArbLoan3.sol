@@ -23,6 +23,13 @@ pragma solidity ^0.8.24;
 //  • Profit split unchanged: 10% UTL FeeCollector / 90% owner.
 //    Arb/backrun only — never sandwich/frontrun the KENO/BNB pool
 //    (guardrail Dec 2, 2026; enforced off-chain by pair selection).
+//  • Pancake pair-lock fix (Dec 16, 2026): a PancakeSwap v2 pair holds
+//    its reentrancy lock during pancakeCall, so a leg routed through
+//    the Pancake router on the SAME pair being flash-borrowed from
+//    reverts "Pancake: LOCKED" mid-callback. quoteBest now skips any
+//    leg that would swap on the borrow pair, and executeFlashArb
+//    reverts cheaply up front on such a route. Pancake-router legs
+//    against a DIFFERENT pair (manual executeFlashArb) remain allowed.
 //
 //  Improvements over FAL v1:
 //  ─────────────────────────
@@ -184,10 +191,29 @@ contract FlashArbLoan3 is IPancakeCallee {
         require(borrowAmount > 0, "FAL3: zero amount");
         require(sellRouter != buyRouter, "FAL3: same router");
 
+        address sellToken = _getSellToken(borrowToken);
+        address token0 = IPair(repayPair).token0();
+        // Fail cheaply, before borrowing, if either leg would swap on
+        // the borrow pair itself via the Pancake router — that pair is
+        // reentrancy-locked during pancakeCall ("Pancake: LOCKED").
+        // Both legs trade the same borrow/sell combo, so if the borrow
+        // pair's tokens are exactly that combo, a Pancake leg on
+        // either side trades on the locked pair. A Pancake leg
+        // against any other borrow pair stays allowed. (Other
+        // routers swap on their own DEX's pairs, never this one.)
+        if (sellRouter == PANCAKE_ROUTER || buyRouter == PANCAKE_ROUTER) {
+            address token1 = IPair(repayPair).token1();
+            require(
+                !((token0 == borrowToken && token1 == sellToken) ||
+                  (token0 == sellToken && token1 == borrowToken)),
+                "FAL3: route uses locked borrow pair"
+            );
+        }
+
         // Store context for the callback
         _ctx = FlashContext({
             borrowToken:  borrowToken,
-            sellToken:    _getSellToken(borrowToken),
+            sellToken:    sellToken,
             borrowAmount: borrowAmount,
             sellRouter:   sellRouter,
             buyRouter:    buyRouter,
@@ -196,7 +222,6 @@ contract FlashArbLoan3 is IPancakeCallee {
         });
 
         // Determine which slot to borrow from (token0 or token1)
-        address token0 = IPair(repayPair).token0();
         (uint256 amount0, uint256 amount1) = borrowToken == token0
             ? (borrowAmount, uint256(0))
             : (uint256(0), borrowAmount);
@@ -339,6 +364,16 @@ contract FlashArbLoan3 is IPancakeCallee {
         for (uint256 i = 0; i < 4; i++) {
             for (uint256 j = 0; j < 4; j++) {
                 if (i == j) continue;
+                // Skip any leg that would swap on the borrow pair
+                // itself. quoteBest ties repayPair to the traded pair
+                // (WBNB/stable), so in this scan a Pancake-router leg
+                // is exactly a leg on the pair that will be
+                // reentrancy-locked during pancakeCall — it would
+                // revert "Pancake: LOCKED" on execution. This is not
+                // a blanket Pancake ban: a Pancake leg against a
+                // different borrow pair remains available via manual
+                // executeFlashArb, which checks the specific leg.
+                if (routers[i] == PANCAKE_ROUTER || routers[j] == PANCAKE_ROUTER) continue;
                 uint256 stableOut = _quote(routers[i], testAmt, WBNB, stable);
                 if (stableOut == 0) continue;
                 uint256 wbnbBack  = _quote(routers[j], stableOut, stable, WBNB);
