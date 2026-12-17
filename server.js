@@ -2010,7 +2010,10 @@ async function initializeBlockchainSystems() {
         // Initialize utilities
         printfulIntegration = new PrintfulIntegration();
         try {
+            // AISupport never throws for a missing key anymore: it runs a
+            // local fallback responder, so chat stays up with no API key.
             aiSupport = new AISupport();
+            console.log(`🤖 AI Support initialized (${aiSupport.mode})`);
         } catch (error) {
             aiSupport = null;
             console.warn('⚠️ AI Support unavailable; continuing without it:', error.message);
